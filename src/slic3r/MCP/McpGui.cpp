@@ -5,6 +5,7 @@
 
 #include "McpGui.hpp"
 #include "McpSettings.hpp"
+#include "McpResults.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -485,68 +486,7 @@ std::string bed_type_name(BedType type)
 
 json object_json(int obj_idx, bool details)
 {
-    Plater        *p     = the_plater();
-    Model         &model = wxGetApp().model();
-    ModelObject   *obj   = model.objects[obj_idx];
-    GUI::PartPlateList &list  = p->get_partplate_list();
-
-    json j;
-    j["id"]   = obj_idx;
-    j["name"] = obj->name;
-    j["printable"] = obj->printable;
-    if (obj->config.has("extruder"))
-        j["filament"] = obj->config.get().opt_int("extruder");
-
-    json instances = json::array();
-    for (size_t i = 0; i < obj->instances.size(); ++i) {
-        const ModelInstance *inst = obj->instances[i];
-        json ji;
-        ji["instance"] = int(i);
-        int plate_idx = list.find_instance(obj_idx, int(i));
-        if (plate_idx >= 0 && plate_idx < list.get_plate_count()) {
-            PartPlate *plate = list.get_plate(plate_idx);
-            ji["plate"] = plate_idx + 1;
-            ji["position"] = vec3_json(inst->get_offset() - plate->get_origin());
-        } else {
-            ji["plate"] = nullptr; // outside of all plates
-            ji["position_world"] = vec3_json(inst->get_offset());
-        }
-        ji["rotation_deg"] = vec3_json(inst->get_rotation(), 180.0 / M_PI);
-        ji["scale"]        = vec3_json(inst->get_scaling_factor());
-        ji["printable"]    = inst->printable;
-        BoundingBoxf3 bb = obj->instance_bounding_box(i);
-        if (bb.defined)
-            ji["size"] = vec3_json(bb.size());
-        instances.push_back(std::move(ji));
-    }
-    j["instances"] = std::move(instances);
-
-    if (details) {
-        json volumes = json::array();
-        for (size_t v = 0; v < obj->volumes.size(); ++v) {
-            const ModelVolume *vol = obj->volumes[v];
-            json jv;
-            jv["volume"] = int(v);
-            jv["name"]   = vol->name;
-            jv["type"]   = vol->is_model_part() ? "part" : vol->is_negative_volume() ? "negative" : vol->is_modifier() ? "modifier" :
-                           vol->is_support_enforcer() ? "support_enforcer" : vol->is_support_blocker() ? "support_blocker" : "other";
-            if (vol->config.has("extruder"))
-                jv["filament"] = vol->config.get().opt_int("extruder");
-            if (!vol->config.empty())
-                jv["settings"] = config_to_json(vol->config.get());
-            volumes.push_back(std::move(jv));
-        }
-        j["volumes"]   = std::move(volumes);
-        j["triangles"] = obj->facets_count();
-        if (!obj->config.empty())
-            j["settings"] = config_to_json(obj->config.get());
-    } else {
-        j["volume_count"] = obj->volumes.size();
-        std::vector<std::string> keys = obj->config.keys();
-        if (!keys.empty())
-            j["settings_overridden"] = keys;
-    }
-    return j;
+    return object_to_json(wxGetApp().model(), the_plater()->get_partplate_list(), obj_idx, details);
 }
 
 json objects_json(bool details)
@@ -559,35 +499,14 @@ json objects_json(bool details)
 
 json plate_json(int idx)
 {
-    Plater        *p     = the_plater();
-    GUI::PartPlateList &list  = p->get_partplate_list();
-    PartPlate     *plate = list.get_plate(idx);
-    json j;
-    j["plate"] = idx + 1;
-    if (plate == nullptr)
-        return j;
-    j["name"]    = plate->get_plate_name();
-    j["current"] = idx == list.get_curr_plate_index();
-    j["locked"]  = plate->is_locked();
-    j["bed_type"] = bed_type_name(plate->get_bed_type(true));
-    json objs = json::array();
-    Model &model = wxGetApp().model();
-    for (const auto &oi : plate->get_obj_and_inst_set()) {
-        json jo;
-        jo["id"] = oi.first;
-        jo["instance"] = oi.second;
-        if (oi.first >= 0 && oi.first < int(model.objects.size()))
-            jo["name"] = model.objects[oi.first]->name;
-        objs.push_back(std::move(jo));
+    GUI::PartPlateList &list  = the_plater()->get_partplate_list();
+    PartPlate          *plate = list.get_plate(idx);
+    json j = plate_to_json(wxGetApp().model(), list, idx, plate != nullptr ? plate->get_extruders() : std::vector<int>());
+    if (plate != nullptr) {
+        // The plate bed type falls back to the project bed type.
+        j["bed_type"]           = bed_type_name(plate->get_bed_type(true));
+        j["has_object_outside"] = plate->has_outside_object();
     }
-    j["objects"] = std::move(objs);
-    j["has_printable_objects"] = plate->has_printable_instances();
-    j["has_object_outside"]    = plate->has_outside_object();
-    j["sliced"]                = plate->is_slice_result_valid();
-    if (plate->is_slice_result_valid())
-        j["ready_for_print"] = plate->is_slice_result_ready_for_print();
-    std::vector<int> used = plate->get_extruders();
-    j["filaments_used"] = used;
     return j;
 }
 
@@ -602,63 +521,10 @@ json plates_json()
 
 json plate_slice_json(int idx)
 {
-    Plater    *p     = the_plater();
-    PartPlate *plate = p->get_partplate_list().get_plate(idx);
-    json j;
-    j["plate"] = idx + 1;
-    if (plate == nullptr) {
-        j["sliced"] = false;
-        return j;
-    }
-    j["sliced"] = plate->is_slice_result_valid();
-    if (!plate->is_slice_result_valid()) {
-        j["has_printable_objects"] = plate->has_printable_instances();
-        if (p->get_process_completed_with_error() == idx)
-            j["last_slice_failed"] = true;
-        return j;
-    }
-    GCodeProcessorResult *result = plate->get_slice_result();
-    if (result == nullptr)
-        return j;
-    const auto &mode = result->print_statistics.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
-    j["print_time_seconds"]   = int(std::round(mode.time));
-    j["print_time"]           = get_time_dhms(mode.time);
-    j["prepare_time_seconds"] = int(std::round(mode.prepare_time));
-
-    PlateData pd;
-    pd.parse_filament_info(result);
-    json   filaments = json::array();
-    double total_g = 0., total_m = 0.;
-    for (const FilamentInfo &f : pd.slice_filaments_info) {
-        json jf;
-        jf["slot"]   = f.id + 1;
-        jf["type"]   = f.type;
-        jf["color"]  = f.color;
-        jf["used_g"] = std::round(f.used_g * 100.) / 100.;
-        jf["used_m"] = std::round(f.used_m * 100.) / 100.;
-        total_g += f.used_g;
-        total_m += f.used_m;
-        filaments.push_back(std::move(jf));
-    }
-    j["filaments"]     = std::move(filaments);
-    j["total_used_g"]  = std::round(total_g * 100.) / 100.;
-    j["total_used_m"]  = std::round(total_m * 100.) / 100.;
-    if (Print *print = plate->fff_print()) {
-        const PrintStatistics &ps = print->print_statistics();
-        j["total_cost"]  = std::round(ps.total_cost * 100.) / 100.;
-        j["toolchanges"] = ps.total_toolchanges;
-    }
-    json warnings = json::array();
-    for (GCodeProcessorResult::SliceWarning &w : result->warnings) {
-        json jw;
-        jw["level"]   = w.level == 0 ? "tip" : w.level == 1 ? "warning" : "error";
-        jw["message"] = into_u8(Plater::get_slice_warning_string(w));
-        jw["code"]    = w.error_code;
-        warnings.push_back(std::move(jw));
-    }
-    j["warnings"]         = std::move(warnings);
-    j["toolpath_outside"] = result->toolpath_outside;
-    j["ready_for_print"]  = plate->is_slice_result_ready_for_print();
+    Plater *p = the_plater();
+    json    j = plate_slice_result_to_json(p->get_partplate_list(), idx, the_bundle());
+    if (!j.value("sliced", false) && p->get_process_completed_with_error() == idx)
+        j["last_slice_failed"] = true;
     return j;
 }
 
@@ -669,9 +535,9 @@ json slice_status_json()
     const bool slicing = p->is_background_process_slicing();
     j["slicing"] = slicing;
     if (slicing || g_ui.slice_active) {
-        j["progress_percent"] = g_ui.slice_percent;
+        j["percent"] = g_ui.slice_percent;
         j["message"]          = g_ui.slice_text;
-        j["current_plate"]    = p->get_partplate_list().get_curr_plate_index() + 1;
+        j["plate"]   = p->get_partplate_list().get_curr_plate_index() + 1;
     }
     GUI::PartPlateList &list = p->get_partplate_list();
     json plates = json::array();
@@ -698,6 +564,28 @@ json project_json()
     j["plate_count"]  = p->get_partplate_list().get_plate_count();
     j["current_plate"] = p->get_partplate_list().get_curr_plate_index() + 1;
     return j;
+}
+
+// Same shape as the headless project summary, plus the project file information.
+json project_summary_json()
+{
+    json j;
+    j["objects"] = objects_json(false);
+    j["plates"]  = plates_json();
+    j["presets"] = current_presets_to_json(the_bundle());
+    j["project"] = project_json();
+    return j;
+}
+
+// Shows the Prepare tab with the 3D editor canvas (undo / redo and the selection only work there).
+void show_prepare_view()
+{
+    Plater *p = the_plater();
+    if (p->is_view3D_shown())
+        return;
+    if (wxGetApp().mainframe != nullptr)
+        wxGetApp().mainframe->select_tab(size_t(MainFrame::tp3DEditor));
+    p->select_view_3D("3D");
 }
 
 // Refresh after an object geometry / placement change.
@@ -786,26 +674,6 @@ void set_filament_color(size_t slot, const std::string &color_in)
     wxQueueEvent(p, evt);
 }
 
-json filaments_json()
-{
-    PresetBundle &pb = the_bundle();
-    json arr = json::array();
-    const auto *colors = pb.project_config.option<ConfigOptionStrings>("filament_colour");
-    for (size_t i = 0; i < pb.filament_presets.size(); ++i) {
-        json jf;
-        jf["slot"]   = int(i) + 1;
-        jf["preset"] = pb.filament_presets[i];
-        if (colors != nullptr && i < colors->values.size())
-            jf["color"] = colors->values[i];
-        if (const Preset *preset = pb.filaments.find_preset(pb.filament_presets[i], false)) {
-            if (const auto *type = preset->config.option<ConfigOptionStrings>("filament_type"); type != nullptr && !type->values.empty())
-                jf["type"] = type->values.front();
-        }
-        arr.push_back(std::move(jf));
-    }
-    return arr;
-}
-
 json do_select_preset(Preset::Type type, const std::string &name_in, int slot1, bool discard_changes)
 {
     Plater       *p  = the_plater();
@@ -828,6 +696,7 @@ json do_select_preset(Preset::Type type, const std::string &name_in, int slot1, 
         PresetCollection &coll = preset_collection(pb, type);
         if (coll.get_edited_preset().name == name && !coll.current_is_dirty()) {
             out["unchanged"] = true;
+            out["current"]   = current_presets_to_json(pb);
             return out;
         }
         if (coll.current_is_dirty()) {
@@ -854,6 +723,33 @@ json do_select_preset(Preset::Type type, const std::string &name_in, int slot1, 
         }
         if (!ok || coll.get_edited_preset().name != name)
             throw ToolError("Bambu Studio refused to switch to preset '" + name + "' (current: '" + coll.get_edited_preset().name + "').");
+        if (type == Preset::TYPE_PRINTER) {
+            // Coming from the generic built in defaults (fresh profile), follow the printer's own default
+            // process and filament the way the setup wizard does. They are compatible with every printer,
+            // so the compatibility update leaves them selected.
+            const DynamicPrintConfig &printer_cfg = pb.printers.get_edited_preset().config;
+            if (pb.prints.get_edited_preset().is_default) {
+                const std::string def = printer_cfg.opt_string("default_print_profile");
+                if (Preset *preset = def.empty() ? nullptr : pb.prints.find_preset(def, false)) {
+                    preset->is_visible = true;
+                    the_tab(Preset::TYPE_PRINT)->select_preset(def);
+                }
+            }
+            const auto *def_filaments = printer_cfg.option<ConfigOptionStrings>("default_filament_profile");
+            if (def_filaments != nullptr && !def_filaments->values.empty()) {
+                for (size_t i = 0; i < pb.filament_presets.size(); ++i) {
+                    const Preset *current = pb.filaments.find_preset(pb.filament_presets[i], false);
+                    if (current != nullptr && !current->is_default)
+                        continue;
+                    const std::string def = def_filaments->values[std::min(i, def_filaments->values.size() - 1)];
+                    if (Preset *preset = def.empty() ? nullptr : pb.filaments.find_preset(def, false)) {
+                        preset->is_visible = true;
+                        select_filament_preset(i, def);
+                    }
+                }
+            }
+            p->on_config_change(pb.full_config());
+        }
     }
     invalidate_all_plates();
     out["current"] = current_presets_to_json(pb);
@@ -1195,6 +1091,26 @@ void register_gui_tools(Server &server)
                 j["presets"]     = current_presets_to_json(the_bundle());
                 j["plates"]      = plates_json();
                 j["slicing"]     = the_plater()->is_background_process_slicing();
+                // Same summary fields as the headless server.
+                {
+                    Plater             *p    = the_plater();
+                    PresetBundle       &pb   = the_bundle();
+                    GUI::PartPlateList &list = p->get_partplate_list();
+                    const std::string   file = into_u8(p->get_project_filename(".3mf"));
+                    j["project_file"]  = file.empty() ? json() : json(file);
+                    j["object_count"]  = wxGetApp().model().objects.size();
+                    j["plate_count"]   = list.get_plate_count();
+                    j["current_plate"] = list.get_curr_plate_index() + 1;
+                    json sliced        = json::array();
+                    for (int i = 0; i < list.get_plate_count(); ++i)
+                        if (list.get_plate(i)->is_slice_result_valid())
+                            sliced.push_back(i + 1);
+                    j["sliced_plates"] = std::move(sliced);
+                    j["printer"]       = pb.printers.get_edited_preset().name;
+                    j["process"]       = pb.prints.get_edited_preset().name;
+                    j["filaments"]     = pb.filament_presets;
+                    j["slice_status"]  = slice_status_json();
+                }
                 j["network_plugin_loaded"] = wxGetApp().getAgent() != nullptr;
                 j["logged_in"]   = wxGetApp().is_user_login();
                 j["notes"]       = "Objects are identified by 0-based id, plates and filament slots are numbered from 1. "
@@ -1212,9 +1128,7 @@ void register_gui_tools(Server &server)
                 if (p->is_background_process_slicing())
                     p->background_process().stop();
                 p->new_project(true, true);
-                json j;
-                j["project"] = project_json();
-                return j;
+                return project_summary_json();
             }, 120);
         });
 
@@ -1232,11 +1146,7 @@ void register_gui_tools(Server &server)
                     p->background_process().stop();
                 p->new_project(true, true);
                 p->load_project(from_u8(path), "-");
-                json j;
-                j["project"] = project_json();
-                j["objects"] = objects_json(false);
-                j["plates"]  = plates_json();
-                j["presets"] = current_presets_to_json(the_bundle());
+                json j = project_summary_json();
                 if (wxGetApp().model().objects.empty())
                     j["warning"] = "The project contains no object, or loading failed. Check suppressed_dialogs and the application window.";
                 return j;
@@ -1245,7 +1155,7 @@ void register_gui_tools(Server &server)
 
     add(server, "save_project", "Save project",
         "Saves the project as a .3mf file (models, plates, settings). Without path the project file is overwritten.",
-        schema_object({{"path", prop_string("Absolute path of the .3mf file to write. Default: the current project file.")}}), 0,
+        schema_object({{"path", prop_string("Absolute path of the .3mf file to write. Default: the current project file.")}}), Destructive | Idempotent,
         [](const json &args, ToolContext &) {
             std::string path = arg_string(args, "path", "");
             if (!path.empty()) path = expand_path(path);
@@ -1267,7 +1177,10 @@ void register_gui_tools(Server &server)
                 wxGetApp().update_saved_preset_from_current_preset();
                 p->reset_project_dirty_after_save();
                 json j;
-                j["saved"] = target;
+                boost::system::error_code ec;
+                j["path"]           = target;
+                j["includes_gcode"] = false;
+                j["size_bytes"]     = fs::file_size(out, ec);
                 return j;
             }, 600);
         });
@@ -1336,6 +1249,7 @@ void register_gui_tools(Server &server)
             const bool details = arg_bool(args, "details", false);
             return run_on_ui([details]() -> json {
                 json j;
+                j["count"]   = wxGetApp().model().objects.size();
                 j["objects"] = objects_json(details);
                 return j;
             });
@@ -1356,8 +1270,9 @@ void register_gui_tools(Server &server)
                 }
                 p->object_list_changed();
                 json j;
-                j["deleted"] = std::move(deleted);
-                j["objects"] = objects_json(false);
+                j["deleted"]   = std::move(deleted);
+                j["remaining"] = wxGetApp().model().objects.size();
+                j["objects"]   = objects_json(false);
                 return j;
             }, 120);
         });
@@ -1372,6 +1287,7 @@ void register_gui_tools(Server &server)
             return run_on_ui([args, count]() -> json {
                 Plater *p   = the_plater();
                 int     idx = resolve_object(args.at("object"));
+                show_prepare_view();
                 GLCanvas3D *canvas = p->get_view3D_canvas3D();
                 if (canvas == nullptr || !canvas->is_initialized())
                     throw ToolError("The 3D view is not initialized yet. Call switch_view with view=prepare, then retry.");
@@ -1387,7 +1303,8 @@ void register_gui_tools(Server &server)
                     added.push_back(object_json(int(i), false));
                 if (added.empty())
                     throw ToolError("Bambu Studio did not create any copy.");
-                j["added"] = std::move(added);
+                j["added"]   = std::move(added);
+                j["objects"] = objects_json(false);
                 return j;
             }, 300);
         });
@@ -1405,7 +1322,7 @@ void register_gui_tools(Server &server)
                        {"mirror", prop_array("Mirror flags per axis, e.g. [-1, 1, 1] mirrors along X.", prop_number("1 or -1"))},
                        {"drop_to_bed", prop_boolean("Put the lowest point of the object on the bed afterwards. Default true.")}},
                       {"object"}),
-        Idempotent,
+        0,
         [](const json &args, ToolContext &) {
             return run_on_ui([args]() -> json {
                 Plater      *p   = the_plater();
@@ -1548,7 +1465,7 @@ void register_gui_tools(Server &server)
                 target.assign_config(cfg);
                 wxGetApp().obj_list()->object_config_options_changed(ObjectVolumeID{obj, vol});
                 p->changed_object(idx);
-                j["overrides"] = config_to_json(target.get());
+                j["object"] = object_json(idx, true);
                 return j;
             }, 120);
         });
@@ -1634,7 +1551,7 @@ void register_gui_tools(Server &server)
                 j["plates"] = plates_json();
                 int w = 0, d = 0, h = 0;
                 the_plater()->get_partplate_list().get_plate_size(w, d, h);
-                j["plate_size_mm"] = json::array({w, d, h});
+                j["plate_size"] = json::array({w, d, h});
                 return j;
             });
         });
@@ -1655,10 +1572,7 @@ void register_gui_tools(Server &server)
                 const int idx = list.get_plate_count() - 1;
                 if (arg_has(args, "name"))
                     list.get_plate(idx)->set_plate_name(arg_string(args, "name"));
-                json j;
-                j["plate"]  = plate_json(idx);
-                j["plates"] = list.get_plate_count();
-                return j;
+                return plate_json(idx);
             }, 120);
         });
 
@@ -1674,8 +1588,9 @@ void register_gui_tools(Server &server)
                 if (p->delete_plate(idx) != 0)
                     throw ToolError("Bambu Studio refused to delete plate " + std::to_string(idx + 1) + ".");
                 json j;
-                j["plates"]  = plates_json();
-                j["objects"] = objects_json(false);
+                j["plate_count"] = p->get_partplate_list().get_plate_count();
+                j["plates"]      = plates_json();
+                j["objects"]     = objects_json(false);
                 return j;
             }, 120);
         });
@@ -1688,9 +1603,7 @@ void register_gui_tools(Server &server)
                 int     idx = resolve_plate(args);
                 if (p->select_plate(idx) != 0)
                     throw ToolError("Could not select plate " + std::to_string(idx + 1) + ".");
-                json j;
-                j["plate"] = plate_json(idx);
-                return j;
+                return plate_json(idx);
             }, 120);
         });
 
@@ -1734,9 +1647,7 @@ void register_gui_tools(Server &server)
                     plate->update_slice_result_valid_state(false);
                 }
                 p->update();
-                json j;
-                j["plate"] = plate_json(idx);
-                return j;
+                return plate_json(idx);
             }, 120);
         });
 
@@ -1814,6 +1725,7 @@ void register_gui_tools(Server &server)
                 j["finished"] = !the_plater()->is_any_job_running();
                 j["objects"]  = objects_json(false);
                 j["plates"]   = plates_json();
+                j["note"]     = "Arranging renumbers the objects: use the ids of this result.";
                 return j;
             });
         });
@@ -1850,10 +1762,8 @@ void register_gui_tools(Server &server)
         [](const json &, ToolContext &) {
             return run_on_ui([]() -> json {
                 json j = current_presets_to_json(the_bundle());
-                if (j.is_object()) {
-                    j["filament_slots"] = filaments_json();
-                    j["bed_type"]       = bed_type_name(the_plater()->sidebar().get_cur_select_bed_type());
-                }
+                if (j.is_object())
+                    j["bed_type"] = bed_type_name(the_plater()->sidebar().get_cur_select_bed_type());
                 return j;
             });
         });
@@ -1939,9 +1849,7 @@ void register_gui_tools(Server &server)
                 p->update_project_dirty_from_presets();
                 invalidate_all_plates();
                 p->update();
-                json j;
-                j["filament_slots"] = filaments_json();
-                return j;
+                return current_presets_to_json(the_bundle());
             }, 300);
         });
 
@@ -1952,7 +1860,7 @@ void register_gui_tools(Server &server)
                        {"name", prop_string("Name of the user preset. Default: overwrite the current user preset.")},
                        {"slot", prop_integer("Filament slot whose settings are saved (filament only). Default 1.")}},
                       {"type"}),
-        0,
+        Destructive | Idempotent,
         [](const json &args, ToolContext &) {
             Preset::Type type = preset_type_from_string(arg_string(args, "type"));
             std::string  name = arg_string(args, "name", "");
@@ -1976,7 +1884,7 @@ void register_gui_tools(Server &server)
                         select_filament_preset(s, target);
                 }
                 json j;
-                j["saved"]   = target;
+                j["name"]    = target;
                 j["type"]    = preset_type_name(type);
                 j["current"] = current_presets_to_json(pb);
                 return j;
@@ -2068,12 +1976,35 @@ void register_gui_tools(Server &server)
                 }
                 const bool modified_only = arg_bool(args, "modified_only", !arg_has(args, "target"));
                 if (modified_only) {
-                    json mod = json::object();
-                    mod["process"]  = diff_to_json(pb.prints.get_edited_preset().config, pb.prints.get_selected_preset().config);
-                    mod["printer"]  = diff_to_json(pb.printers.get_edited_preset().config, pb.printers.get_selected_preset().config);
-                    mod["filament"] = diff_to_json(pb.filaments.get_edited_preset().config, pb.filaments.get_selected_preset().config);
-                    j["modified"] = std::move(mod);
-                    j["presets"]  = current_presets_to_json(pb);
+                    j["process"] = diff_to_json(pb.prints.get_edited_preset().config, pb.prints.get_selected_preset().config);
+                    j["printer"] = diff_to_json(pb.printers.get_edited_preset().config, pb.printers.get_selected_preset().config);
+                    // Only the filament preset shown in the filament tab can hold unsaved modifications.
+                    json filaments = json::array();
+                    json fdiff     = diff_to_json(pb.filaments.get_edited_preset().config, pb.filaments.get_selected_preset().config);
+                    if (!fdiff.empty()) {
+                        const std::string edited = pb.filaments.get_edited_preset().name;
+                        for (size_t i = 0; i < pb.filament_presets.size(); ++i)
+                            if (pb.filament_presets[i] == edited) {
+                                json item;
+                                item["slot"]     = i + 1;
+                                item["preset"]   = edited;
+                                item["settings"] = fdiff;
+                                filaments.push_back(std::move(item));
+                            }
+                    }
+                    j["filaments"] = std::move(filaments);
+                    json objects   = json::array();
+                    for (int i = 0; i < int(wxGetApp().model().objects.size()); ++i) {
+                        const json object = object_json(i, true);
+                        if (object["settings"].empty())
+                            continue;
+                        json item;
+                        item["id"]       = i;
+                        item["name"]     = object["name"];
+                        item["settings"] = object["settings"];
+                        objects.push_back(std::move(item));
+                    }
+                    j["objects"] = std::move(objects);
                     return j;
                 }
                 SettingsTarget target = target_from_string(arg_string(args, "target"));
@@ -2115,12 +2046,19 @@ void register_gui_tools(Server &server)
                     throw ToolError("Settings cannot be changed while slicing. Wait or call cancel_slice.");
                 json res;
                 switch (target) {
-                case SettingsTarget::Process: res = apply_to_tab(Preset::TYPE_PRINT, target, values); break;
-                case SettingsTarget::Printer: res = apply_to_tab(Preset::TYPE_PRINTER, target, values); break;
+                case SettingsTarget::Process:
+                    res           = apply_to_tab(Preset::TYPE_PRINT, target, values);
+                    res["preset"] = pb.prints.get_edited_preset().name;
+                    break;
+                case SettingsTarget::Printer:
+                    res           = apply_to_tab(Preset::TYPE_PRINTER, target, values);
+                    res["preset"] = pb.printers.get_edited_preset().name;
+                    break;
                 case SettingsTarget::Filament:
                     edit_filament_slot(size_t(std::max(1, slot) - 1));
                     res = apply_to_tab(Preset::TYPE_FILAMENT, target, values);
-                    res["slot"] = std::max(1, slot);
+                    res["slot"]   = std::max(1, slot);
+                    res["preset"] = pb.filaments.get_edited_preset().name;
                     break;
                 case SettingsTarget::Project: {
                     DynamicPrintConfig cfg = pb.project_config;
@@ -2201,7 +2139,8 @@ void register_gui_tools(Server &server)
                     invalidate_all_plates();
                 }
                 json j;
-                j["reverted"] = std::move(reverted);
+                j["target"]         = target_name(target);
+                j["reset"]          = std::move(reverted);
                 j["still_modified"] = coll.current_dirty_options();
                 return j;
             }, 300);
@@ -2264,7 +2203,7 @@ void register_gui_tools(Server &server)
                 StringObjectException err = p->background_process().validate(&warnings);
                 json jw = json::array();
                 for (const StringObjectException &w : warnings)
-                    if (!w.string.empty()) jw.push_back(w.string);
+                    if (!w.string.empty()) jw.push_back(warning_json("warning", w.string));
                 std::string error = err.string;
                 if (error.empty() && !plate->has_printable_instances())
                     error = "The plate has no printable object.";
@@ -2288,7 +2227,7 @@ void register_gui_tools(Server &server)
                        {"wait", prop_boolean("Wait for the slicing to finish. Default true. With false poll get_slice_status.")},
                        {"force", prop_boolean("Slice again even when a valid result exists. Default false.")},
                        {"timeout_seconds", prop_integer("Maximum time to wait, default 3600. The slicing is cancelled on timeout.")}}),
-        0, &slice_tool);
+        Idempotent, &slice_tool);
 
     add(server, "get_slice_status", "Get slice status",
         "Tells whether a slicing is running, its progress, and which plates have a valid slice result.",
@@ -2305,6 +2244,8 @@ void register_gui_tools(Server &server)
                     p->background_process().stop();
                 g_ui.slice_active = false;
                 j["cancelled"] = was_slicing;
+                if (!was_slicing)
+                    j["message"] = "No slicing is running";
                 return j;
             }, 120);
         });
@@ -2334,7 +2275,7 @@ void register_gui_tools(Server &server)
     add(server, "export_gcode", "Export G-code",
         "Writes the G-code of a sliced plate to a plain .gcode file. The plate must be sliced first. "
         "For Bambu Lab printers prefer export_3mf (sliced .gcode.3mf).",
-        schema_object({{"path", prop_string("Absolute path of the .gcode file to write.")}, {"plate", prop_integer(PLATE_DESC)}}, {"path"}), 0,
+        schema_object({{"path", prop_string("Absolute path of the .gcode file to write.")}, {"plate", prop_integer(PLATE_DESC)}}, {"path"}), Destructive | Idempotent,
         [](const json &args, ToolContext &) {
             std::string path = expand_path(arg_string(args, "path"));
             return run_on_ui([args, path]() -> json {
@@ -2358,10 +2299,13 @@ void register_gui_tools(Server &server)
                 if (ec)
                     throw ToolError("Could not write " + path + ": " + ec.message());
                 json j;
-                j["exported"] = path;
-                j["plate"]    = idx + 1;
-                j["bytes"]    = fs::file_size(out, ec);
-                j["note"]     = "Post-processing scripts configured in the process preset are not run by this export.";
+                j["path"]       = path;
+                j["size_bytes"] = fs::file_size(out, ec);
+                const json result = plate_slice_json(idx);
+                for (const char *key : {"plate", "print_time", "total_weight_g", "warnings"})
+                    if (result.contains(key))
+                        j[key] = result[key];
+                j["note"] = "Post-processing scripts configured in the process preset are not run by this export.";
                 return j;
             }, 300);
         });
@@ -2373,7 +2317,7 @@ void register_gui_tools(Server &server)
                        {"plate", prop_any("Plate number starting at 1, or \"all\". Default: the current plate. Sliced export only.")},
                        {"sliced", prop_boolean("Export the sliced G-code package. Default true.")}},
                       {"path"}),
-        0,
+        Destructive | Idempotent,
         [](const json &args, ToolContext &) {
             std::string path   = expand_path(arg_string(args, "path"));
             const bool  sliced = arg_bool(args, "sliced", true);
@@ -2406,15 +2350,19 @@ void register_gui_tools(Server &server)
                         throw ToolError("Plate " + std::to_string(idx + 1) + " is not sliced. Call slice first.");
                     if (p->export_3mf(out, SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::WithGcode | SaveStrategy::SkipModel, idx) < 0)
                         throw ToolError("Exporting the sliced 3mf to " + target + " failed.");
-                    j["plate"] = all ? json("all") : json(idx + 1);
+                    json plates = json::array();
+                    for (int i = 0; i < list.get_plate_count(); ++i)
+                        if ((all || i == idx) && list.get_plate(i)->is_slice_result_valid())
+                            plates.push_back(plate_slice_json(i));
+                    j["plates"] = std::move(plates);
                 } else {
                     if (p->export_3mf(out, SaveStrategy::Silence | SaveStrategy::SplitModel | SaveStrategy::ShareMesh) < 0)
                         throw ToolError("Exporting the project to " + target + " failed.");
                 }
                 boost::system::error_code ec;
-                j["exported"] = target;
-                j["sliced"]   = sliced;
-                j["bytes"]    = fs::file_size(out, ec);
+                j["path"]       = target;
+                j["sliced"]     = sliced;
+                j["size_bytes"] = fs::file_size(out, ec);
                 return j;
             }, 600);
         });
@@ -2428,7 +2376,7 @@ void register_gui_tools(Server &server)
                        {"width", prop_integer("Image width in pixels, 64..2048. Default 512.")},
                        {"height", prop_integer("Image height in pixels, 64..2048. Default 512.")},
                        {"path", prop_string("Optional: also write the PNG to this file path.")}}),
-        ReadOnly,
+        ReadOnly | Idempotent,
         [](const json &args, ToolContext &ctx) {
             const int   w    = std::clamp(arg_int(args, "width", 512), 64, 2048);
             const int   h    = std::clamp(arg_int(args, "height", 512), 64, 2048);
@@ -2482,7 +2430,7 @@ void register_gui_tools(Server &server)
                     if (!out)
                         throw ToolError("Could not write " + path);
                     out.write(png.data(), std::streamsize(png.size()));
-                    j["saved"] = path;
+                    j["path"] = path;
                 }
                 json image;
                 image["type"]     = "image";
@@ -2510,6 +2458,11 @@ void register_gui_tools(Server &server)
                 else if (view == "project") tab = size_t(MainFrame::tpProject);
                 else throw ToolError("Unknown view '" + view + "'.");
                 mf->select_tab(tab);
+                // Selecting the tab from code does not switch the canvas the way a click does.
+                if (view == "prepare")
+                    the_plater()->select_view_3D("3D");
+                else if (view == "preview")
+                    the_plater()->select_view_3D("Preview");
                 json j;
                 j["view"] = view;
                 return j;
@@ -2520,8 +2473,10 @@ void register_gui_tools(Server &server)
         [](const json &, ToolContext &) {
             return run_on_ui([]() -> json {
                 Plater *p = the_plater();
+                // Undo / redo only work from the Prepare tab.
+                show_prepare_view();
                 if (!p->can_undo())
-                    throw ToolError("Nothing to undo (undo is only available while the Prepare tab is shown: call switch_view view=prepare).");
+                    throw ToolError(p->is_view3D_shown() ? "Nothing to undo." : "Undo is not available: the Prepare view could not be shown.");
                 p->undo();
                 json j;
                 j["objects"]  = objects_json(false);
@@ -2535,6 +2490,7 @@ void register_gui_tools(Server &server)
         [](const json &, ToolContext &) {
             return run_on_ui([]() -> json {
                 Plater *p = the_plater();
+                show_prepare_view();
                 if (!p->can_redo())
                     throw ToolError("Nothing to redo.");
                 p->redo();

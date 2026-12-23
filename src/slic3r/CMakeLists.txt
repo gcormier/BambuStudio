@@ -490,6 +490,8 @@ set(SLIC3R_GUI_SOURCES
     MCP/McpGui.hpp
     MCP/McpGui.cpp
     MCP/McpGuiPrinter.cpp
+    MCP/McpResults.hpp
+    MCP/McpResults.cpp
     Config/Snapshot.cpp
     Config/Snapshot.hpp
     Config/Version.cpp

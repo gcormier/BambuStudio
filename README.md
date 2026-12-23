@@ -31,6 +31,7 @@ Other major features are:
 - Support STEP format
 - Assembly & explosion view
 - Flushing transition-filament into infill/object during filament change
+- Built-in MCP server for AI agents (GUI and headless), see [MCP_SERVER.md](MCP_SERVER.md)
 
 # How to compile
 Following platforms are currently supported to compile:

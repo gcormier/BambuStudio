@@ -15030,6 +15030,11 @@ void Plater::priv::reset(bool apply_presets_change)
 
     m_ui_jobs.cancel_all();
 
+    // The plates own the Print objects: a slicing still running on the background thread must be
+    // stopped before they are destroyed (closing the window while slicing crashed otherwise).
+    if (!background_process.idle())
+        background_process.stop();
+
     //BBS: clear the partplate list's object before object cleared
     partplate_list.reinit();
     partplate_list.update_slice_context_to_current_plate(background_process);

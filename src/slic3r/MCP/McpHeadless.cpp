@@ -32,6 +32,7 @@
 
 #include "McpServer.hpp"
 #include "McpSettings.hpp"
+#include "McpResults.hpp"
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/AppConfig.hpp"
@@ -103,8 +104,7 @@ json prop_any(const std::string &description)
     return out;
 }
 
-double round3(double v) { return std::round(v * 1000.) / 1000.; }
-json   vec3_json(const Vec3d &v) { return json::array({round3(v.x()), round3(v.y()), round3(v.z())}); }
+json   vec3_json(const Vec3d &v) { return vec3_to_json(v); }
 
 Vec3d arg_vec3(const json &args, const char *key)
 {
@@ -147,19 +147,6 @@ const json &arg_object(const json &args, const char *key)
     if (!arg_has(args, key) || !args.at(key).is_object())
         throw ToolError(std::string("Argument \"") + key + "\" must be an object mapping setting keys to values");
     return args.at(key);
-}
-
-std::string format_duration(double seconds)
-{
-    const long  s = std::lround(std::max(0., seconds));
-    std::string out;
-    if (s >= 86400)
-        out += std::to_string(s / 86400) + "d ";
-    if (s >= 3600)
-        out += std::to_string(s / 3600 % 24) + "h ";
-    if (s >= 60)
-        out += std::to_string(s / 60 % 60) + "m ";
-    return out + std::to_string(s % 60) + "s";
 }
 
 // Absolute path of an output file. Appends the extension when missing and creates the parent directory.
@@ -1436,7 +1423,7 @@ Session::Prepared Session::prepare_print(int index)
     const StringObjectException        err = out.print->validate(&warnings);
     for (const StringObjectException &warning : warnings)
         if (!warning.string.empty())
-            out.warnings.push_back(warning.string);
+            out.warnings.push_back(warning_json("warning", warning.string));
     if (!err.string.empty()) {
         out.error   = err.string;
         out.setting = err.opt_key;
@@ -1615,77 +1602,12 @@ json Session::run_slice(const std::vector<int> &plates, bool all, bool force, co
 
 json Session::slice_result(int index)
 {
-    PartPlate *plate = m_plates->get_plate(index);
-    json       out   = json::object();
-    out["plate"]     = index + 1;
-    out["sliced"]    = plate->is_slice_result_valid();
-    if (!plate->is_slice_result_valid())
-        return out;
-
-    GCodeProcessorResult *result = plate->get_slice_result();
-    Print                *print  = plate->fff_print();
-    const auto           &stats  = result->print_statistics;
-    const auto           &mode   = stats.modes[size_t(PrintEstimatedStatistics::ETimeMode::Normal)];
-    out["print_time_seconds"]    = std::lround(mode.time);
-    out["print_time"]            = format_duration(mode.time);
-    out["prepare_time_seconds"]  = std::lround(mode.prepare_time);
-    out["layer_count"]           = mode.layers_times.size();
-    out["filament_changes"]      = stats.total_filament_changes;
-
-    const PrintStatistics &ps = print->print_statistics();
-    out["total_weight_g"]     = round3(ps.total_weight);
-    out["total_filament_m"]   = round3(ps.total_used_filament / 1000.);
-    out["total_cost"]         = round3(ps.total_cost);
-    if (ps.total_wipe_tower_filament > 0.)
-        out["wipe_tower_filament_m"] = round3(ps.total_wipe_tower_filament / 1000.);
-
-    PlateData data;
-    data.parse_filament_info(result);
-    const std::vector<std::string> &types     = print->config().filament_type.values;
-    const std::vector<std::string> &colors    = print->config().filament_colour.values;
-    json                            filaments = json::array();
-    for (const FilamentInfo &info : data.slice_filaments_info) {
-        json item    = json::object();
-        item["slot"] = info.id + 1;
-        if (info.id >= 0 && info.id < int(types.size()))
-            item["type"] = types[info.id];
-        if (info.id >= 0 && info.id < int(colors.size()))
-            item["color"] = colors[info.id];
-        if (info.id >= 0 && info.id < int(filament_count()))
-            item["preset"] = m_bundle.filament_presets[info.id];
-        item["used_m"] = round3(info.used_m);
-        item["used_g"] = round3(info.used_g);
-        filaments.push_back(std::move(item));
-    }
-    out["filaments"] = std::move(filaments);
-    if (extruder_count() > 1)
-        out["filament_map"] = plate->get_filament_maps();
-
-    json warnings = json::array();
-    if (const auto it = m_slice_warnings.find(print); it != m_slice_warnings.end())
-        warnings = it->second;
-    for (const GCodeProcessorResult::SliceWarning &warning : result->warnings)
-        warnings.push_back(warning.msg + (warning.error_code.empty() ? "" : " (" + warning.error_code + ")"));
-    if (const std::string conflict = print->get_conflict_string(); !conflict.empty())
-        warnings.push_back("G-code path conflict: " + conflict);
-    const int code = result->gcode_check_result.error_code;
-    if (code & 0b00011)
-        warnings.push_back("Some G-code is in an area not reachable by the assigned extruder");
-    if (code & 0b01100)
-        warnings.push_back("Some G-code is outside of the printable area or height");
-    if (code & 0b10000)
-        warnings.push_back("Some G-code is in the wrapping detection area");
-    if (code & (1 << 10))
-        warnings.push_back("Filament mapping error");
-    if (code & (1 << 11))
-        warnings.push_back("The print is heavier than recommended for this printer");
-    if (result->filament_printable_reuslt.has_value())
-        warnings.push_back("Some filaments cannot be printed on plate type " + result->filament_printable_reuslt.plate_name);
-    if (result->toolpath_outside)
-        warnings.push_back("Some toolpaths are outside of the plate");
-    out["warnings"]       = std::move(warnings);
-    out["ready_to_print"] = plate->is_slice_result_ready_for_print();
-    return out;
+    PartPlate *plate    = m_plates->get_plate(index);
+    json       warnings = json::array();
+    if (plate != nullptr && plate->is_slice_result_valid())
+        if (const auto it = m_slice_warnings.find(plate->fff_print()); it != m_slice_warnings.end())
+            warnings = it->second;
+    return plate_slice_result_to_json(*m_plates, index, m_bundle, warnings);
 }
 
 json Session::slice_status()
@@ -1819,103 +1741,16 @@ void Session::store_3mf(const std::string &path, int plate_index, bool with_gcod
 // ---------------------------------------------------------------------------
 // JSON
 
-json Session::object_json(int index, bool details)
-{
-    const ModelObject *object = m_model.objects[index];
-    json               out    = json::object();
-    out["id"]                 = index;
-    out["name"]               = object->name;
-    out["printable"]          = object->printable;
-    out["filament"]           = object->config.has("extruder") ? std::max(1, object->config.extruder()) : 1;
-    json instances            = json::array();
-    for (int i = 0; i < int(object->instances.size()); ++i) {
-        const ModelInstance *instance = object->instances[i];
-        const BoundingBoxf3  box      = object->instance_bounding_box(size_t(i));
-        const int            plate    = m_plates->find_instance(index, i);
-        json                 item     = json::object();
-        item["instance"]              = i;
-        if (plate >= 0 && plate < m_plates->get_plate_count()) {
-            const Vec3d origin = m_plates->get_plate(plate)->get_origin();
-            item["plate"]      = plate + 1;
-            item["position"]   = vec3_json(instance->get_offset() - origin);
-            if (box.defined) {
-                json jbox            = json::object();
-                jbox["min"]          = vec3_json(box.min - origin);
-                jbox["max"]          = vec3_json(box.max - origin);
-                item["bounding_box"] = std::move(jbox);
-            }
-            if (m_plates->get_plate(plate)->get_obj_and_inst_outside_set().count(std::make_pair(index, i)))
-                item["outside_plate_boundary"] = true;
-        } else {
-            item["plate"]          = nullptr;
-            item["position_world"] = vec3_json(instance->get_offset());
-        }
-        item["rotation_deg"] = vec3_json(instance->get_rotation() * (180. / PI));
-        item["scale"]        = vec3_json(instance->get_scaling_factor());
-        item["printable"]    = instance->printable;
-        if (box.defined)
-            item["size"] = vec3_json(box.size());
-        instances.push_back(std::move(item));
-    }
-    out["instances"] = std::move(instances);
-
-    auto overrides = [](const ModelConfig &config) {
-        std::vector<std::string> keys;
-        for (const std::string &key : config.keys())
-            if (key != "extruder")
-                keys.emplace_back(key);
-        return keys;
-    };
-    const std::vector<std::string> keys = overrides(object->config);
-    if (details) {
-        out["triangles"]  = object->facets_count();
-        out["input_file"] = object->input_file;
-        out["settings"]   = keys.empty() ? json::object() : config_to_json(object->config.get(), &keys);
-        json volumes      = json::array();
-        for (int i = 0; i < int(object->volumes.size()); ++i) {
-            const ModelVolume *volume = object->volumes[i];
-            json               item   = json::object();
-            item["volume"]            = i;
-            item["name"]              = volume->name;
-            item["type"]              = volume->is_model_part() ? "part" : volume->is_modifier() ? "modifier" : "other";
-            item["filament"]          = std::max(1, volume->extruder_id());
-            item["triangles"]         = volume->mesh().facets_count();
-            if (const std::vector<std::string> volume_keys = overrides(volume->config); !volume_keys.empty())
-                item["settings"] = config_to_json(volume->config.get(), &volume_keys);
-            volumes.push_back(std::move(item));
-        }
-        out["volumes"] = std::move(volumes);
-    } else if (!keys.empty())
-        out["overridden_settings"] = keys;
-    return out;
-}
+json Session::object_json(int index, bool details) { return object_to_json(m_model, *m_plates, index, details); }
 
 json Session::plate_json(int index)
 {
     PartPlate *plate = m_plates->get_plate(index);
-    json       out   = json::object();
-    out["plate"]     = index + 1;
-    out["name"]      = plate->get_plate_name();
-    out["current"]   = index == m_plates->get_curr_plate_index();
-    out["locked"]    = plate->is_locked();
-    json objects     = json::array();
-    for (const std::pair<int, int> &ref : plate->get_obj_and_inst_set()) {
-        json item        = json::object();
-        item["id"]       = ref.first;
-        item["instance"] = ref.second;
-        item["name"]     = m_model.objects[ref.first]->name;
-        if (plate->get_obj_and_inst_outside_set().count(ref))
-            item["outside_plate_boundary"] = true;
-        objects.push_back(std::move(item));
-    }
-    out["objects"] = std::move(objects);
-    if (!plate->empty())
-        out["filaments"] = plate_filaments(plate);
-    if (const ConfigOption *opt = plate->config()->option("curr_bed_type"))
-        out["bed_type"] = option_to_json(*opt);
-    if (const ConfigOption *opt = plate->config()->option("print_sequence"))
-        out["print_sequence"] = option_to_json(*opt);
-    out["sliced"] = plate->is_slice_result_valid();
+    json       out   = plate_to_json(m_model, *m_plates, index, plate != nullptr && !plate->empty() ? plate_filaments(plate) : std::vector<int>());
+    // The plate bed type falls back to the project bed type.
+    if (plate != nullptr && !out.contains("bed_type"))
+        if (const ConfigOption *opt = m_bundle.project_config.option("curr_bed_type"))
+            out["bed_type"] = option_to_json(*opt);
     return out;
 }
 
@@ -2176,11 +2011,7 @@ json Session::tool_duplicate(const json &args)
         out["arrange"] = arrange(plates.empty() ? -1 : *plates.begin());
     json objects = json::array();
     for (int i = 0; i < int(m_model.objects.size()); ++i) {
-        json item         = json::object();
-        item["id"]        = i;
-        item["name"]      = m_model.objects[i]->name;
-        item["instances"] = m_model.objects[i]->instances.size();
-        objects.push_back(std::move(item));
+        objects.push_back(object_json(i, false));
     }
     out["objects"] = std::move(objects);
     return out;
@@ -2375,6 +2206,11 @@ json Session::tool_delete_plate(const json &args)
     json out               = json::object();
     out["deleted_objects"] = std::move(deleted);
     out["plate_count"]     = m_plates->get_plate_count();
+    out["plates"]          = plates_json();
+    json objects           = json::array();
+    for (int i = 0; i < int(m_model.objects.size()); ++i)
+        objects.push_back(object_json(i, false));
+    out["objects"] = std::move(objects);
     return out;
 }
 
@@ -2522,6 +2358,8 @@ json Session::tool_select_preset(const json &args)
         } else
             select_process(name);
     }
+    out["type"]    = preset_type_name(type);
+    out["preset"]  = find_preset(m_bundle, type, name).name;
     out["current"] = current_presets_to_json(m_bundle);
     if (!m_notes.empty())
         out["notes"] = m_notes;
@@ -3108,6 +2946,10 @@ void Session::register_tools(Server &server)
             json out         = json::object();
             out["deleted"]   = std::move(names);
             out["remaining"] = m_model.objects.size();
+            json list        = json::array();
+            for (int i = 0; i < int(m_model.objects.size()); ++i)
+                list.push_back(object_json(i, false));
+            out["objects"] = std::move(list);
             return out;
         });
 
@@ -3248,7 +3090,13 @@ void Session::register_tools(Server &server)
         schema_object({{"plate", prop_any("Plate number starting at 1, or \"all\". Default: the current plate.")}}), 0, [this](const json &args, ToolContext &) {
             Lock lock     = lock_write();
             json out      = arrange(arg_is_all(args, "plate") ? -1 : resolve_plate(args));
-            out["plates"] = plates_json();
+            out["finished"] = true;
+            json objects    = json::array();
+            for (int i = 0; i < int(m_model.objects.size()); ++i)
+                objects.push_back(object_json(i, false));
+            out["objects"] = std::move(objects);
+            out["plates"]  = plates_json();
+            out["note"]    = "Arranging renumbers the objects: use the ids of this result.";
             return out;
         });
 
@@ -3381,7 +3229,9 @@ void Session::register_tools(Server &server)
             forwarded["target"]                  = "project";
             forwarded["values"]                  = json::object();
             forwarded["values"]["curr_bed_type"] = arg_string(args, "bed_type");
-            return tool_set_settings(forwarded);
+            json out        = tool_set_settings(forwarded);
+            out["bed_type"] = m_bundle.project_config.opt_serialize("curr_bed_type");
+            return out;
         });
 
     // ---- Slicing ----

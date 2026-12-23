@@ -1843,12 +1843,14 @@ wxWindow *PreferencesDialog::create_other_tab()
         auto token_title = make_row_title(scrolled, _L("MCP access token"), FromDIP(TITLE_WIDTH),
             _L("Clients must send this value as \"Authorization: Bearer <token>\". Clear it to disable authentication (not recommended)."));
         auto token_input = new ::TextInput(scrolled, wxEmptyString, wxEmptyString, wxEmptyString, wxDefaultPosition,
-                                           wxSize(FromDIP(260), FromDIP(ITEM_MIN_HEIGHT)), wxTE_PROCESS_ENTER);
+                                           wxSize(FromDIP(150), FromDIP(ITEM_MIN_HEIGHT)), wxTE_PROCESS_ENTER);
         StateColor token_bg(std::pair<wxColour, int>(ThemeColor::Grey250, StateColor::Disabled), std::pair<wxColour, int>(ThemeColor::White, StateColor::Enabled));
         token_input->SetBackgroundColor(token_bg);
         token_input->GetTextCtrl()->SetValue(from_u8(app_config->get("mcp_server_token")));
-        auto btn_copy  = new wxButton(scrolled, wxID_ANY, _L("Copy"));
-        auto btn_regen = new wxButton(scrolled, wxID_ANY, _L("Regenerate"));
+        auto btn_copy  = new wxButton(scrolled, wxID_ANY, _L("Copy"), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+        auto btn_regen = new wxButton(scrolled, wxID_ANY, _L("Regenerate"), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+        // The controls of this row are wide: keep the title from being squeezed.
+        token_title->SetMinSize(token_title->GetBestSize());
         item_token->AddSpacer(FromDIP(ITEM_LEFT_PADDING));
         item_token->Add(token_title, wxSizerFlags().CenterVertical().Proportion(1).Border(wxRIGHT, FromDIP(TITLE_CONTROL_GAP)));
         item_token->Add(token_input, wxSizerFlags().CenterVertical().Border(wxRIGHT, FromDIP(6)));
