@@ -1055,10 +1055,12 @@ public:
         ThumbnailRenderRype render_type;
         ECanvasType         canvas_type;
         bool                rebuild_bvh;
+        bool                draw_plate; // also draw the build plate and fit it in the picture, GLVolumes in the 3D view only
         ExtraThumbData(ThumbnailRenderRype rt = ThumbnailRenderRype::GLVolumes,
                        ECanvasType ct = ECanvasType::CanvasView3D,
-                       bool rb = false)
-            : render_type(rt), canvas_type(ct), rebuild_bvh(rb) {}
+                       bool rb = false,
+                       bool dp = false)
+            : render_type(rt), canvas_type(ct), rebuild_bvh(rb), draw_plate(dp) {}
     };
     // Stable identity of the ModelObject / ModelInstance / ModelVolume that owns the assemble pose of
     // a candidate GLVolume. The assembly thumbnail is always rendered from the 3D-view GLVolumes (whose

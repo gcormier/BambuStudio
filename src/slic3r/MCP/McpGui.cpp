@@ -2370,7 +2370,7 @@ void register_gui_tools(Server &server)
     // ---- View --------------------------------------------------------------
 
     add(server, "get_plate_thumbnail", "Get plate thumbnail",
-        "Renders a picture (PNG) of a plate with its objects as shown in the 3D view. Useful to check placement and orientation.",
+        "Renders a picture (PNG) of a build plate, drawn as a gray slab, with the objects on it. Useful to check placement and orientation.",
         schema_object({{"plate", prop_integer(PLATE_DESC)},
                        {"view", prop_enum("Camera angle. Default iso.", {"iso", "top", "front", "left", "right", "rear"})},
                        {"width", prop_integer("Image width in pixels, 64..2048. Default 512.")},
@@ -2416,7 +2416,8 @@ void register_gui_tools(Server &server)
                 canvas->reload_scene(true);
                 ThumbnailData    td;
                 ThumbnailsParams tp = {{}, false, true, true, true, idx};
-                canvas->render_thumbnail(td, (unsigned int) w, (unsigned int) h, tp, Camera::EType::Ortho, angle);
+                canvas->render_thumbnail(td, (unsigned int) w, (unsigned int) h, tp, Camera::EType::Ortho, angle, false, false,
+                                         GLCanvas3D::ExtraThumbData(GLCanvas3D::ThumbnailRenderRype::GLVolumes, ECanvasType::CanvasView3D, false, true));
                 if (!td.is_valid())
                     throw ToolError("Rendering failed (the OpenGL view is not ready). Open the Prepare tab of Bambu Studio and retry.");
                 std::string png = png_from_thumbnail(td);

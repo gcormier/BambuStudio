@@ -117,7 +117,7 @@ available too and `save_preset` writes there.
 | `get_slice_result` | yes | Print time, filament usage, cost, warnings |
 | `export_gcode` | yes | Plain .gcode of a sliced plate |
 | `export_3mf` | yes | Sliced .gcode.3mf or project 3mf |
-| `get_plate_thumbnail` | yes | PNG picture of a plate |
+| `get_plate_thumbnail` | yes | PNG picture of the build plate and its objects |
 | `import_preset_file`, `export_settings` | headless only | Import preset files, export settings to JSON |
 | `switch_view`, `undo`, `redo` | GUI only | Window tab and undo stack |
 | `list_printers`, `select_printer`, `connect_lan_printer` | GUI only | Discover and connect printers |

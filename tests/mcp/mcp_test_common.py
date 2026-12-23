@@ -3,14 +3,17 @@
 Two tiny MCP clients (stdio and streamable HTTP) and the workflow that both the
 headless server (bambu-studio --mcp) and the server built in the GUI must pass.
 """
+import base64
 import json
 import os
+import struct
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 CUBE = os.path.join(REPO, "tests", "data", "20mm_cube.obj")
@@ -23,6 +26,40 @@ FILAMENT_1 = "Bambu PLA Basic @BBL X1C"
 FILAMENT_2 = "Bambu PETG Basic @BBL X1C"
 
 INIT_PARAMS = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "bambu-mcp-test", "version": "1"}}
+
+
+def png_rows(data):
+    """Rows of an 8 bit RGBA PNG, 4 bytes per pixel."""
+    pos, idat, width = 8, b"", 0
+    while pos < len(data):
+        size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + size]
+        if kind == b"IHDR":
+            width, _, depth, color = struct.unpack(">IIBB", body[:10])
+            if (depth, color) != (8, 6):
+                raise ValueError("not an 8 bit RGBA PNG")
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + size
+    raw, stride, rows = zlib.decompress(idat), width * 4, []
+    prev = bytearray(stride)
+    for start in range(0, len(raw), stride + 1):
+        mode, line = raw[start], bytearray(raw[start + 1:start + 1 + stride])
+        for i in range(stride):
+            a, b, c = (line[i - 4] if i >= 4 else 0), prev[i], (prev[i - 4] if i >= 4 else 0)
+            if mode == 1:
+                line[i] = (line[i] + a) & 255
+            elif mode == 2:
+                line[i] = (line[i] + b) & 255
+            elif mode == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif mode == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line)
+        prev = line
+    return rows
 
 
 class ToolFailure(Exception):
@@ -346,6 +383,19 @@ def run_workflow(t, client, mode, out_dir):
     images = [c for c in r.content if c.get("type") == "image"]
     t.check(not r.is_error and len(images) == 1 and images[0].get("mimeType") == "image/png" and images[0]["data"].startswith("iVBOR"),
             "get_plate_thumbnail returns a PNG image", r.text)
+    # The plate must be in the picture: almost the whole picture from the top, a line below the objects from the front.
+    for view in ("top", "front"):
+        r = client.call("get_plate_thumbnail", {"plate": 1, "view": view, "width": 256, "height": 256})
+        images = [c for c in r.content if c.get("type") == "image"]
+        rows = png_rows(base64.b64decode(images[0]["data"])) if images else [bytearray(4)]
+        width = len(rows[0]) // 4
+        opaque = [sum(1 for v in row[3::4] if v) for row in rows]
+        last = max([i for i, n in enumerate(opaque) if n], default=0)
+        shown = sum(opaque) > 0.8 * width * len(rows) if view == "top" else opaque[last] > 0.85 * width
+        t.check(shown and max(opaque) < width, "get_plate_thumbnail shows the plate from the " + view, "last row %d: %d of %d pixels" % (last, opaque[last], width))
+        # A light gray plate, dark objects must stand out. Pixel near the front left corner of the plate.
+        pixel = list(rows[last - 2 if view == "top" else last][4 * (width // 8):][:4])
+        t.check(len(pixel) == 4 and min(pixel[:3]) > 150 and max(pixel[:3]) - min(pixel[:3]) < 20, "the plate is light gray from the " + view, pixel)
     r = client.call("export_gcode", {"path": os.path.join(out_dir, "x.gcode"), "plate": 9})
     t.err(r, "export_gcode rejects an unknown plate")
 

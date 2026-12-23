@@ -12758,6 +12758,15 @@ void GLCanvas3D::_render_thumbnail_internal(ThumbnailData& thumbnail_data, const
     volumes_box.max.z() = volumes_box.max.z() + height * 0.2f;
     volumes_box.min.z() = volumes_box.min.z() - height * 0.2f;
 
+    // The plate is a thin slab below the objects, so that it is visible from the sides too.
+    const bool    draw_plate = extra_thumb_data.draw_plate && thumbnail_params.use_plate_box && !for_picking;
+    BoundingBoxf3 plate_slab;
+    if (draw_plate) {
+        plate_slab = BoundingBoxf3(Vec3d(plate_build_volume.min.x(), plate_build_volume.min.y(), -3.), Vec3d(plate_build_volume.max.x(), plate_build_volume.max.y(), 0.));
+        volumes_box.merge(plate_slab);
+        plate_build_volume.merge(plate_slab);
+    }
+
     Camera camera;
     camera.set_type(camera_type);
     //BBS modify scene box to plate scene bounding box
@@ -12782,6 +12791,8 @@ void GLCanvas3D::_render_thumbnail_internal(ThumbnailData& thumbnail_data, const
         scale_x = ((double)thumbnail_data.width) / (plate_build_volume.max(0) - plate_build_volume.min(0));
         scale_y = ((double)thumbnail_data.height) / (plate_build_volume.max(1) - plate_build_volume.min(1));
         zoom_ratio = (scale_x <= scale_y) ? scale_x : scale_y;
+        if (draw_plate)
+            zoom_ratio *= 0.95; // keep the edges of the plate visible
         camera.look_at(center + distance_z * Vec3d::UnitZ(), center, Vec3d::UnitY());
         camera.set_zoom(zoom_ratio);
         //camera.select_view("top");
@@ -12917,9 +12928,26 @@ void GLCanvas3D::_render_thumbnail_internal(ThumbnailData& thumbnail_data, const
         }
     }
 
+    if (draw_plate) {
+        const Vec3d          size = plate_slab.size();
+        indexed_triangle_set its  = its_make_cube(size.x(), size.y(), size.z());
+        its_translate(its, plate_slab.min.cast<float>());
+        GLModel slab;
+        slab.init_from(its);
+        slab.set_color(-1, {0.80f, 0.82f, 0.82f, 1.0f}); // render_geometry() sets uniform_color from it
+        shader->set_uniform("ban_light", true);
+        // The shader discards what is below z = 0 in world coordinates: lift the slab there, not in the picture.
+        shader->set_uniform("volume_world_matrix", Transform3d(Eigen::Translation3d(0., 0., size.z() + 1.)));
+        shader->set_uniform("view_model_matrix", view_matrix);
+        shader->set_uniform("projection_matrix", projection_matrix);
+        shader->set_uniform("normal_matrix", (Matrix3d) view_matrix.matrix().block(0, 0, 3, 3).inverse().transpose());
+        slab.render_geometry();
+        shader->set_uniform("ban_light", ban_light);
+    }
+
     glsafe(::glDisable(GL_DEPTH_TEST));
 
-    //don't render plate in thumbnail
+    //don't render plate in thumbnail, unless asked to (see above)
     //plate->render( false, true, true);
 
     // restore background color

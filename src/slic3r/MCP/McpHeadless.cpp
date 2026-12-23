@@ -1333,11 +1333,19 @@ void Session::render(PartPlate *plate, ThumbnailData &out, unsigned w, unsigned 
     }
     const Vec3d         origin = plate->get_origin();
     const Vec2d         size   = plate->get_size();
-    const BoundingBoxf3 bed(origin, Vec3d(origin.x() + size.x(), origin.y() + size.y(), origin.z()));
+    // The bed is drawn as a thin slab, so that it is visible from the sides too.
+    const double        thickness = show_bed ? 3. : 0.;
+    const BoundingBoxf3 bed(origin - Vec3d(0., 0., thickness), Vec3d(origin.x() + size.x(), origin.y() + size.y(), origin.z()));
     if (!box.defined || view == View::Top)
         box = bed;
     else if (show_bed)
         box.merge(bed);
+    if (show_bed && view == View::Top) {
+        // Keep the edges of the bed visible.
+        const Vec3d margin(0.025 * size.x(), 0.025 * size.y(), 0.);
+        box.min -= margin;
+        box.max += margin;
+    }
 
     Rasterizer raster(w, h, view, box);
     for (const Item &item : items) {
@@ -1350,10 +1358,11 @@ void Session::render(PartPlate *plate, ThumbnailData &out, unsigned w, unsigned 
     }
     if (show_bed) {
         const Rgba   bed_color = {205, 208, 210, 255};
-        const double z         = origin.z() - 0.05;
-        const Vec3d  p[4]      = {Vec3d(bed.min.x(), bed.min.y(), z), Vec3d(bed.max.x(), bed.min.y(), z), Vec3d(bed.max.x(), bed.max.y(), z), Vec3d(bed.min.x(), bed.max.y(), z)};
-        raster.triangle(p[0], p[1], p[2], bed_color, false);
-        raster.triangle(p[0], p[2], p[3], bed_color, false);
+        // Slightly below the objects, their first layer must win.
+        const Vec3d                corner = bed.min - Vec3d(0., 0., 0.05);
+        const indexed_triangle_set slab   = its_make_cube(size.x(), size.y(), thickness);
+        for (const auto &t : slab.indices)
+            raster.triangle(corner + slab.vertices[t[0]].cast<double>(), corner + slab.vertices[t[1]].cast<double>(), corner + slab.vertices[t[2]].cast<double>(), bed_color, false);
     }
     raster.store(out);
 }
@@ -3287,7 +3296,7 @@ void Session::register_tools(Server &server)
                       {"path"}),
         Destructive | Idempotent, [this](const json &args, ToolContext &) { return tool_export_3mf(args); });
 
-    add("get_plate_thumbnail", "Get plate thumbnail", "Renders the objects of a plate as a PNG image, to check placement and orientation.",
+    add("get_plate_thumbnail", "Get plate thumbnail", "Renders a build plate, drawn as a gray slab, with the objects on it as a PNG image, to check placement and orientation.",
         schema_object({{"plate", prop_integer(PLATE_DESC)},
                        {"view", prop_enum("Camera angle. Default iso.", {"iso", "top", "front", "left", "right", "rear"})},
                        {"width", prop_integer("Image width in pixels, 64..2048. Default 512.")},
