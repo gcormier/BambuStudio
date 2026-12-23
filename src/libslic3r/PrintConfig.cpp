@@ -11783,6 +11783,26 @@ CLIMiscConfigDef::CLIMiscConfigDef()
     def->cli_params = "level";
     def->set_default_value(new ConfigOptionInt(1));
 
+    def = this->add("mcp", coBool);
+    def->label = "MCP server";
+    def->tooltip = "Run without GUI as a Model Context Protocol server, so that AI agents can load models, change settings, slice and export. "
+                   "Speaks JSON-RPC over stdin and stdout unless --mcp-port is set";
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("mcp_port", coInt);
+    def->label = "MCP server port";
+    def->tooltip = "With --mcp: serve the streamable HTTP transport on this port of 127.0.0.1 instead of stdin and stdout";
+    def->min = 0;
+    def->max = 65535;
+    def->cli_params = "port";
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("mcp_token", coString);
+    def->label = "MCP server token";
+    def->tooltip = "With --mcp and --mcp-port: bearer token which the clients have to send";
+    def->cli_params = "token";
+    def->set_default_value(new ConfigOptionString());
+
     def = this->add("estimate_mode", coBool);
     def->label = "Estimate mode";
     def->tooltip = "When enabled, automatically fill filament presets and extruder state for machine estimation after machine switch";

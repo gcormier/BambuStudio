@@ -9,6 +9,8 @@
 #include "Widgets/StateColor.hpp"
 #include "Widgets/WebView.hpp"
 #include "libslic3r/AppConfig.hpp"
+#include "slic3r/MCP/McpGui.hpp"
+#include <wx/clipbrd.h>
 #include <algorithm>
 #include <cassert>
 #include <string>
@@ -1040,6 +1042,16 @@ wxBoxSizer *PreferencesDialog::create_item_checkbox(wxString title, wxWindow *pa
             app_config->save();
         }
 
+        if (param == "mcp_server_enable") {
+            // Starts or stops the built-in MCP server right away.
+            Slic3r::MCP::GuiService::instance().apply_config();
+            const std::string &mcp_error = Slic3r::MCP::GuiService::instance().last_error();
+            if (checkbox->GetValue() && !mcp_error.empty()) {
+                MessageDialog dlg(this, _L("The MCP server could not be started:") + "\n" + from_u8(mcp_error), _L("MCP Server"), wxOK | wxICON_WARNING);
+                dlg.ShowModal();
+            }
+        }
+
         if (param == "staff_pick_switch") {
             bool pbool = app_config->get("staff_pick_switch") == "true";
             wxGetApp().switch_staff_pick(pbool);
@@ -1808,6 +1820,95 @@ wxWindow *PreferencesDialog::create_other_tab()
     sizer->Add(wrap_option_row(scrolled, item_skip_blacklist), flags);
     sizer->Add(wrap_option_row(scrolled, item_webview_devtools), flags);
 
+    // ---- MCP Server (lets AI agents drive Bambu Studio through the Model Context Protocol) ----
+    {
+        auto title_mcp  = create_item_title(_L("MCP Server"), scrolled, _L("MCP Server"));
+        auto item_mcp   = create_item_checkbox(_L("Enable MCP server"), scrolled,
+            _L("Lets AI agents (MCP clients) on this computer load models, change settings, slice and control printers "
+               "through the Model Context Protocol. The server only listens on 127.0.0.1 and requires the access token below."),
+            50, "mcp_server_enable");
+        auto item_port  = create_item_input(_L("MCP server port"), "", scrolled,
+            _L("TCP port of the MCP server on 127.0.0.1. Default: 13619."), "mcp_server_port",
+            [last = app_config->get("mcp_server_port")](wxString value) mutable {
+                // Called on Enter and on every focus loss: only restart when the value changed.
+                std::string v = into_u8(value);
+                if (v == last) return;
+                last = v;
+                Slic3r::MCP::GuiService::instance().apply_config();
+            });
+
+        // Access token row: editable text, Copy and Regenerate buttons.
+        wxBoxSizer *item_token = new wxBoxSizer(wxHORIZONTAL);
+        item_token->SetMinSize(wxSize(-1, FromDIP(ITEM_MIN_HEIGHT)));
+        auto token_title = make_row_title(scrolled, _L("MCP access token"), FromDIP(TITLE_WIDTH),
+            _L("Clients must send this value as \"Authorization: Bearer <token>\". Clear it to disable authentication (not recommended)."));
+        auto token_input = new ::TextInput(scrolled, wxEmptyString, wxEmptyString, wxEmptyString, wxDefaultPosition,
+                                           wxSize(FromDIP(260), FromDIP(ITEM_MIN_HEIGHT)), wxTE_PROCESS_ENTER);
+        StateColor token_bg(std::pair<wxColour, int>(ThemeColor::Grey250, StateColor::Disabled), std::pair<wxColour, int>(ThemeColor::White, StateColor::Enabled));
+        token_input->SetBackgroundColor(token_bg);
+        token_input->GetTextCtrl()->SetValue(from_u8(app_config->get("mcp_server_token")));
+        auto btn_copy  = new wxButton(scrolled, wxID_ANY, _L("Copy"));
+        auto btn_regen = new wxButton(scrolled, wxID_ANY, _L("Regenerate"));
+        item_token->AddSpacer(FromDIP(ITEM_LEFT_PADDING));
+        item_token->Add(token_title, wxSizerFlags().CenterVertical().Proportion(1).Border(wxRIGHT, FromDIP(TITLE_CONTROL_GAP)));
+        item_token->Add(token_input, wxSizerFlags().CenterVertical().Border(wxRIGHT, FromDIP(6)));
+        item_token->Add(btn_copy, wxSizerFlags().CenterVertical().Border(wxRIGHT, FromDIP(6)));
+        item_token->Add(btn_regen, wxSizerFlags().CenterVertical().Border(wxRIGHT, FromDIP(ITEM_RIGHT_PADDING)));
+
+        // Read only hint with the URL to configure in the MCP client.
+        wxBoxSizer *item_url = new wxBoxSizer(wxHORIZONTAL);
+        item_url->SetMinSize(wxSize(-1, FromDIP(ITEM_MIN_HEIGHT)));
+        auto url_title = make_row_title(scrolled, _L("MCP server URL"), FromDIP(TITLE_WIDTH),
+            _L("Streamable HTTP endpoint to configure in the MCP client."));
+        auto url_text = new wxTextCtrl(scrolled, wxID_ANY, wxEmptyString, wxDefaultPosition, wxSize(FromDIP(260), -1), wxTE_READONLY | wxBORDER_NONE);
+        url_text->SetBackgroundColour(scrolled->GetBackgroundColour());
+        item_url->AddSpacer(FromDIP(ITEM_LEFT_PADDING));
+        item_url->Add(url_title, wxSizerFlags().CenterVertical().Proportion(1).Border(wxRIGHT, FromDIP(TITLE_CONTROL_GAP)));
+        item_url->Add(url_text, wxSizerFlags().CenterVertical().Border(wxRIGHT, FromDIP(ITEM_RIGHT_PADDING)));
+
+        auto refresh_mcp_rows = [this, token_input, url_text]() {
+            auto &svc = Slic3r::MCP::GuiService::instance();
+            wxString url = from_u8(svc.url());
+            if (!svc.is_running())
+                url += "  (" + (svc.last_error().empty() ? _L("stopped") : from_u8(svc.last_error())) + ")";
+            if (url_text->GetValue() != url) url_text->ChangeValue(url);
+            // The token is generated on first enable: show it once it exists.
+            if (token_input->GetTextCtrl()->GetValue().empty() && !token_input->GetTextCtrl()->HasFocus())
+                token_input->GetTextCtrl()->ChangeValue(from_u8(app_config->get("mcp_server_token")));
+        };
+        refresh_mcp_rows();
+        // Keeps the hint in sync with the checkbox / port / token without coupling the rows together.
+        scrolled->Bind(wxEVT_UPDATE_UI, [refresh_mcp_rows](wxUpdateUIEvent &e) { refresh_mcp_rows(); e.Skip(); });
+
+        auto commit_token = [this, token_input]() {
+            std::string v = into_u8(token_input->GetTextCtrl()->GetValue());
+            if (v == app_config->get("mcp_server_token")) return;
+            app_config->set("mcp_server_token", v);
+            app_config->save();
+            Slic3r::MCP::GuiService::instance().apply_config();
+        };
+        token_input->GetTextCtrl()->Bind(wxEVT_TEXT_ENTER, [commit_token](wxCommandEvent &e) { commit_token(); e.Skip(); });
+        token_input->GetTextCtrl()->Bind(wxEVT_KILL_FOCUS, [commit_token](wxFocusEvent &e) { commit_token(); e.Skip(); });
+        btn_copy->Bind(wxEVT_BUTTON, [token_input](wxCommandEvent &) {
+            if (wxTheClipboard->Open()) {
+                wxTheClipboard->SetData(new wxTextDataObject(token_input->GetTextCtrl()->GetValue()));
+                wxTheClipboard->Close();
+            }
+        });
+        btn_regen->Bind(wxEVT_BUTTON, [this, token_input](wxCommandEvent &) {
+            // An empty token makes apply_config() generate a fresh one when the server is enabled.
+            app_config->set("mcp_server_token", "");
+            Slic3r::MCP::GuiService::instance().apply_config();
+            token_input->GetTextCtrl()->ChangeValue(from_u8(app_config->get("mcp_server_token")));
+        });
+
+        sizer->Add(title_mcp, wxSizerFlags().Expand().Border(wxTOP, FromDIP(16)));
+        sizer->Add(wrap_option_row(scrolled, item_mcp), flags);
+        sizer->Add(wrap_option_row(scrolled, item_port), flags);
+        sizer->Add(wrap_option_row(scrolled, item_token), flags);
+        sizer->Add(wrap_option_row(scrolled, item_url), flags);
+    }
+
 #ifdef _WIN32
     // ---- Associate Files To Bambu Studio (Windows only) ----
     auto title_associate_file = create_item_title(_L("Associate Files To Bambu Studio"), scrolled, _L("Associate Files To Bambu Studio"));
@@ -2187,6 +2288,8 @@ void PreferencesDialog::on_reset_preferences()
         "developer_mode",
         "skip_ams_blacklist_check",
         "enable_webview_devtools",
+        "mcp_server_enable",
+        "mcp_server_port",
         "severity_level",
         "texture_import_color_tolerance",
     };

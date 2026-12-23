@@ -294,6 +294,12 @@ void AppConfig::set_defaults()
     if (get("developer_mode").empty())
         set_bool("developer_mode", false);
 
+    // Built-in MCP (Model Context Protocol) server, see src/slic3r/MCP.
+    if (get("mcp_server_enable").empty())
+        set_bool("mcp_server_enable", false);
+    if (get("mcp_server_port").empty())
+        set("mcp_server_port", "13619");
+
     if (get("enable_ssl_for_mqtt").empty())
         set_bool("enable_ssl_for_mqtt", true);
 

@@ -32160,6 +32160,11 @@ bool Plater::is_background_process_slicing() const
     return p->m_is_slicing;
 }
 
+int Plater::get_process_completed_with_error() const
+{
+    return p->process_completed_with_error;
+}
+
 // returns the state enum. The header file could not be imported here so the return type is int.
 int Plater::get_helio_process_status() const
 {

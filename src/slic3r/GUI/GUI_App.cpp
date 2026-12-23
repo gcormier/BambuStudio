@@ -3,6 +3,7 @@
 #include "WebViewSecurity.hpp"
 #include "BindDialog.hpp"
 #include "GUI_Init.hpp"
+#include "slic3r/MCP/McpGui.hpp"
 #include "GUI_ObjectList.hpp"
 #include "GUI_Factories.hpp"
 #include "slic3r/GUI/DeviceWeb/DeviceWebPage.hpp"
@@ -1623,6 +1624,10 @@ void GUI_App::post_init()
            }
         }
     }
+    // Built-in MCP server: starts when enabled in Preferences or forced by BAMBU_STUDIO_MCP=1.
+    if (is_editor())
+        Slic3r::MCP::GuiService::instance().apply_config();
+
     BOOST_LOG_TRIVIAL(info) << "finished post_init";
     perf_mark("startup.post_init done");
 #ifdef _WIN32
@@ -1697,6 +1702,8 @@ void GUI_App::shutdown()
 
     if (m_is_recreating_gui) return;
     set_closing(true);
+    // Fails the pending MCP tool calls and stops accepting new ones before the windows go away.
+    Slic3r::MCP::GuiService::instance().stop();
     if (m_home_gl_timer.IsRunning())
         m_home_gl_timer.Stop();
     BOOST_LOG_TRIVIAL(info) << "exit";
@@ -3066,6 +3073,9 @@ int GUI_App::OnExit()
 #ifdef __APPLE__
     UnRegisterMacPowerCallBack();
 #endif
+
+    // No-op when already stopped by shutdown(); must happen before m_agent / m_device_manager are deleted.
+    Slic3r::MCP::GuiService::instance().stop();
 
     Slic3r::HelioQuery::shutdown_background_requests();
 

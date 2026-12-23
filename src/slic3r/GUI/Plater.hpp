@@ -41,6 +41,7 @@ class Button;
 
 namespace Slic3r {
 class BackgroundSlicingProcess;
+class SlicingProcessCompletedEvent;
 class HelioBackgroundProcess;
 struct HelioMaterialInput;
 class BuildVolume;
@@ -103,6 +104,9 @@ enum class ActionButtonType : int;
 
 //BBS: add EVT_SLICING_UPDATE declare here
 wxDECLARE_EVENT(EVT_SLICING_UPDATE, Slic3r::SlicingStatusEvent);
+// Posted to the Plater once per background slicing run (finished, cancelled or failed).
+// Declared here for the built-in MCP server; handlers bound from outside must call Skip().
+wxDECLARE_EVENT(EVT_PROCESS_COMPLETED, Slic3r::SlicingProcessCompletedEvent);
 wxDECLARE_EVENT(EVT_PUBLISH,        wxCommandEvent);
 wxDECLARE_EVENT(EVT_OPEN_PLATESETTINGSDIALOG,        wxCommandEvent);
 
@@ -938,6 +942,9 @@ public:
     void set_bed_position(Vec2d& pos);
     //BBS: is the background process slicing currently
     bool is_background_process_slicing() const;
+    // Index of the plate whose last slicing failed (reslice() silently refuses to slice it again
+    // until something changes), or -1.
+    int  get_process_completed_with_error() const;
     //BBS: update slicing context
     void update_slicing_context_to_current_partplate();
     //BBS: show object info

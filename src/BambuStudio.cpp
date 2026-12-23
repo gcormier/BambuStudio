@@ -90,6 +90,7 @@ using namespace nlohmann;
 #include "slic3r/GUI/Camera.hpp"
 #include "slic3r/GUI/Plater.hpp"
 #include "slic3r/GUI/GuiColor.hpp"
+#include "slic3r/MCP/McpHeadless.hpp"
 #include <GLFW/glfw3.h>
 
 #ifdef __WXGTK__
@@ -1724,6 +1725,9 @@ static void load_downward_settings_list_from_config(std::string config_file, std
 
 int CLI::run(int argc, char **argv)
 {
+    // With --mcp stdout belongs to the protocol: redirect it before anything gets printed.
+    Slic3r::MCP::claim_stdout_for_mcp(argc, argv);
+
     // Mark the main thread for the debugger and for runtime checks.
     set_current_thread_name("bambustu_main");
     // Save the thread ID of the main thread.
@@ -1847,6 +1851,15 @@ int CLI::run(int argc, char **argv)
     ConfigOptionBool* downward_check_option = m_config.option<ConfigOptionBool>("downward_check");
     if (downward_check_option)
         downward_check = downward_check_option->value;
+
+    // Headless MCP server, neither GUI nor one shot command line.
+    if (m_config.opt_bool("mcp")) {
+        set_logging_level(m_config.opt_int("debug"));
+        Slic3r::MCP::HeadlessOptions mcp_options;
+        mcp_options.http_port = m_config.opt_int("mcp_port");
+        mcp_options.token     = m_config.opt_string("mcp_token");
+        return Slic3r::MCP::run_headless(mcp_options);
+    }
 
     bool start_gui = m_actions.empty() && !downward_check;
     if (start_gui) {

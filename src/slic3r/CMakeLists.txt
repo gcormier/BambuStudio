@@ -479,6 +479,17 @@ set(SLIC3R_GUI_SOURCES
     GUI/HttpServer.hpp
     GUI/HttpServer.cpp
     GUI/TicketLoginGuard.hpp
+    MCP/McpServer.hpp
+    MCP/McpServer.cpp
+    MCP/McpStdio.cpp
+    MCP/McpHttp.cpp
+    MCP/McpSettings.hpp
+    MCP/McpSettings.cpp
+    MCP/McpHeadless.hpp
+    MCP/McpHeadless.cpp
+    MCP/McpGui.hpp
+    MCP/McpGui.cpp
+    MCP/McpGuiPrinter.cpp
     Config/Snapshot.cpp
     Config/Snapshot.hpp
     Config/Version.cpp
