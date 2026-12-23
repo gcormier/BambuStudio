@@ -97,14 +97,15 @@ function(prepare_node_env)
 
         message(STATUS "Extracting Node.js...")
         if(WIN32)
-            execute_process(
-                COMMAND powershell -NoProfile -Command
-                        "Expand-Archive -Path '${NODE_CACHE_DIR}/${NODE_ARCHIVE_NAME}' -DestinationPath '${NODE_CACHE_DIR}' -Force"
-                WORKING_DIRECTORY "${NODE_CACHE_DIR}"
-                RESULT_VARIABLE extract_result
-                OUTPUT_VARIABLE extract_output
-                ERROR_VARIABLE extract_error
+            # Extract with CMake itself. Windows PowerShell's Expand-Archive can
+            # report success without extracting when started from PowerShell 7
+            # (inherited PSModulePath), which is how CI runs this configure.
+            get_filename_component(_node_cache_abs "${NODE_CACHE_DIR}" ABSOLUTE)
+            file(ARCHIVE_EXTRACT
+                INPUT "${_node_cache_abs}/${NODE_ARCHIVE_NAME}"
+                DESTINATION "${_node_cache_abs}"
             )
+            set(extract_result 0)
         else()
             execute_process(
                 COMMAND tar -xf "${NODE_ARCHIVE_NAME}"
