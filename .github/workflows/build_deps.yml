@@ -68,6 +68,8 @@ jobs:
             cd "${{ github.workspace }}\deps\build"
             cmake ../ -G "Visual Studio 18 2026" -A x64 -DDESTDIR="./BambuStudio_dep" -DCMAKE_BUILD_TYPE=Release -DDEP_DEBUG=OFF
             msbuild /m ALL_BUILD.vcxproj
+            # A source download can be throttled (HTTP 429); a second pass resumes where the first stopped.
+            if ($LASTEXITCODE -ne 0) { Start-Sleep -Seconds 120; msbuild /m ALL_BUILD.vcxproj }
 
       - name: pack deps on Windows
         if: inputs.os == 'windows-latest'
