@@ -1847,8 +1847,21 @@ wxWindow *PreferencesDialog::create_other_tab()
         StateColor token_bg(std::pair<wxColour, int>(ThemeColor::Grey250, StateColor::Disabled), std::pair<wxColour, int>(ThemeColor::White, StateColor::Enabled));
         token_input->SetBackgroundColor(token_bg);
         token_input->GetTextCtrl()->SetValue(from_u8(app_config->get("mcp_server_token")));
-        auto btn_copy  = new wxButton(scrolled, wxID_ANY, _L("Copy"), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
-        auto btn_regen = new wxButton(scrolled, wxID_ANY, _L("Regenerate"), wxDefaultPosition, wxDefaultSize, wxBU_EXACTFIT);
+        // Same look as the "Browse" button of the download path; native buttons are unreadable in dark mode on Windows.
+        auto btn_copy  = new Button(scrolled, _L("Copy"));
+        auto btn_regen = new Button(scrolled, _L("Regenerate"));
+        StateColor token_btn_bg(std::pair<wxColour, int>(ThemeColor::White, StateColor::Disabled), std::pair<wxColour, int>(ThemeColor::BrandGreenPressed, StateColor::Pressed),
+                                std::pair<wxColour, int>(ThemeColor::BrandGreenHovered, StateColor::Hovered), std::pair<wxColour, int>(ThemeColor::White, StateColor::Normal));
+        StateColor token_btn_fg(std::pair<wxColour, int>(ThemeColor::TextDisabled, StateColor::Disabled), std::pair<wxColour, int>(ThemeColor::TextPrimary, StateColor::Enabled));
+        for (Button *b : {btn_copy, btn_regen}) {
+            m_button_list[m_button_list.size()] = b;
+            b->SetBackgroundColor(token_btn_bg);
+            b->SetBorderColor(token_btn_fg);
+            b->SetTextColor(token_btn_fg);
+            b->SetFont(Label::Body_10);
+            b->SetMinSize(wxSize(-1, FromDIP(BTN_HEIGHT)));
+            b->SetCornerRadius(FromDIP(4));
+        }
         // The controls of this row are wide: keep the title from being squeezed.
         token_title->SetMinSize(token_title->GetBestSize());
         item_token->AddSpacer(FromDIP(ITEM_LEFT_PADDING));
