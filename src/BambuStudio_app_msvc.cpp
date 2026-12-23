@@ -194,9 +194,18 @@ extern "C" {
     {
         // if started from console/CLI then reopen stdout/stderr pipes to it for printf/cout output,
         // which includes --help content and any option parsing errors.
+        // Streams the parent already redirected to a pipe or a file are left alone: --mcp speaks JSON-RPC over stdout.
+        auto redirected = [](DWORD id) {
+            const DWORD type = ::GetFileType(::GetStdHandle(id));
+            return type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK;
+        };
+        const bool out_redirected = redirected(STD_OUTPUT_HANDLE);
+        const bool err_redirected = redirected(STD_ERROR_HANDLE);
         if (AttachConsole(ATTACH_PARENT_PROCESS)) {
-          freopen("CONOUT$", "w", stdout);
-          freopen("CONOUT$", "w", stderr);
+          if (!out_redirected)
+              freopen("CONOUT$", "w", stdout);
+          if (!err_redirected)
+              freopen("CONOUT$", "w", stderr);
         }
 
         int 	  argc;
