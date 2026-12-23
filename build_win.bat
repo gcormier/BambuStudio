@@ -60,6 +60,10 @@ SET PS_DEPS_PATH_FILE_NAME=.DEPS_PATH.txt
 SET PS_DEPS_PATH_FILE=%~dp0deps\build\%PS_DEPS_PATH_FILE_NAME%
 SET PS_CMAKE_EXE=cmake.exe
 SET PS_CONFIG_LIST="Debug;MinSizeRel;Release;RelWithDebInfo"
+REM Build the public flavour like the CI does. The internal one keeps its data in a separate BambuStudioInternal folder.
+REM Set these variables before calling the script to override.
+IF NOT DEFINED BBL_RELEASE_TO_PUBLIC SET BBL_RELEASE_TO_PUBLIC=1
+IF NOT DEFINED BBL_INTERNAL_TESTING SET BBL_INTERNAL_TESTING=0
 
 REM The officially supported toolchain versions are 16-18 (Visual Studio 2019-2026)
 REM TODO: Update versions after Boost gets rolled to 1.78 or later
@@ -67,15 +71,20 @@ SET PS_VERSION_SUPPORTED=16
 SET PS_VERSION_EXCEEDED=19
 SET VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe
 IF NOT EXIST "%VSWHERE%" SET VSWHERE=%ProgramFiles%\Microsoft Visual Studio\Installer\vswhere.exe
-FOR /F "tokens=4 USEBACKQ delims=." %%I IN (`"%VSWHERE%" -nologo -property productId`) DO SET PS_PRODUCT_DEFAULT=%%I
+REM vswhere hides the standalone Build Tools unless all products are asked for. Requiring MSBuild skips products that cannot build.
+SET VSWHERE_FILTER=-products * -requires Microsoft.Component.MSBuild -latest -nologo
+SET PS_PRODUCT_DEFAULT=
+FOR /F "tokens=4 USEBACKQ delims=." %%I IN (
+    `^""%VSWHERE%" %VSWHERE_FILTER% -version "[%PS_VERSION_SUPPORTED%,%PS_VERSION_EXCEEDED%)" -property productId^"`
+) DO SET PS_PRODUCT_DEFAULT=%%I
 IF "%PS_PRODUCT_DEFAULT%" EQU "" (
     SET EXIT_STATUS=-1
-    @ECHO ERROR: No Visual Studio installation found. 1>&2
+    @ECHO ERROR: No supported Visual Studio or Build Tools installation found. 1>&2
     GOTO :HELP
 )
 REM Default to the latest supported version if multiple are available
 FOR /F "tokens=1 USEBACKQ delims=." %%I IN (
-    `^""%VSWHERE%" -version "[%PS_VERSION_SUPPORTED%,%PS_VERSION_EXCEEDED%)" -latest -nologo -property catalog_buildVersion^"`
+    `^""%VSWHERE%" %VSWHERE_FILTER% -version "[%PS_VERSION_SUPPORTED%,%PS_VERSION_EXCEEDED%)" -property catalog_buildVersion^"`
 ) DO SET PS_VERSION_SUPPORTED=%%I
 
 REM Probe build directories and system state for reasonable default arguments
@@ -86,7 +95,7 @@ CALL :TOLOWER PS_ARCH
 SET PS_RUN=none
 SET PS_DESTDIR=
 SET PS_VERSION=
-SET PS_PRODUCT=%PS_PRODUCT_DEFAULT%
+SET PS_PRODUCT=
 CALL :RESOLVE_DESTDIR_CACHE
 
 REM Set up parameters used by help menu
@@ -152,6 +161,10 @@ IF "%PS_RUN%" NEQ "none" IF "%PS_STEPS:~0,4%" EQU "deps" (
 IF DEFINED PS_VERSION (
     SET /A PS_VERSION_EXCEEDED=%PS_VERSION% + 1
 ) ELSE SET PS_VERSION=%PS_VERSION_SUPPORTED%
+REM Without an explicit product take the newest installation of the selected version, whatever its product is.
+IF "%PS_PRODUCT%" EQU "" FOR /F "tokens=4 USEBACKQ delims=." %%I IN (
+    `^""%VSWHERE%" %VSWHERE_FILTER% -version "[%PS_VERSION%,%PS_VERSION_EXCEEDED%)" -property productId^"`
+) DO SET PS_PRODUCT=%%I
 SET MSVC_FILTER=-products Microsoft.VisualStudio.Product.%PS_PRODUCT% -version "[%PS_VERSION%,%PS_VERSION_EXCEEDED%)"
 FOR /F "tokens=* USEBACKQ" %%I IN (`^""%VSWHERE%" %MSVC_FILTER% -nologo -property installationPath^"`) DO SET MSVC_DIR=%%I
 IF NOT EXIST "%MSVC_DIR%" (
@@ -215,6 +228,8 @@ SET EXIT_STATUS=4
 SET PS_CURRENT_STEP=app
 IF "%PS_STEPS_DIRTY%" EQU "" CALL :MAKE_OR_CLEAN_DIRECTORY build "%PS_CUSTOM_RUN_FILE%" .vs
 cd build || GOTO :END
+REM CMAKE_BUILD_TYPE does not select the MSBuild configuration, but it does select the folder the runtime DLLs are copied to.
+SET PS_CMAKE_APP_ARGS=%PS_CMAKE_GENERATOR_ARGS% -DCMAKE_PREFIX_PATH="%PS_DESTDIR%\usr\local" -DCMAKE_BUILD_TYPE=%PS_CONFIG% -DBBL_RELEASE_TO_PUBLIC=%BBL_RELEASE_TO_PUBLIC% -DBBL_INTERNAL_TESTING=%BBL_INTERNAL_TESTING%
 REM Make sure we have a custom batch file skeleton for the run stage
 set PS_CUSTOM_BAT=%PS_CUSTOM_RUN_FILE%
 CALL :CANONICALIZE_PATH PS_CUSTOM_BAT
@@ -223,9 +238,9 @@ SET PS_PROJECT_IS_OPEN=
 FOR /F "tokens=2 delims=," %%I in (
     'tasklist /V /FI "IMAGENAME eq devenv.exe " /NH /FO CSV ^| find "%PS_SOLUTION_NAME%"'
 ) do SET PS_PROJECT_IS_OPEN=%%~I
-%PS_CMAKE_EXE% .. %PS_CMAKE_GENERATOR_ARGS% -DCMAKE_PREFIX_PATH="%PS_DESTDIR%\usr\local" -DCMAKE_CONFIGURATION_TYPES=%PS_CONFIG_LIST%
+%PS_CMAKE_EXE% .. %PS_CMAKE_APP_ARGS% -DCMAKE_CONFIGURATION_TYPES=%PS_CONFIG_LIST%
 IF %ERRORLEVEL% NEQ 0 IF "%PS_STEPS_DIRTY%" NEQ "" (
-    (del CMakeCache.txt && %PS_CMAKE_EXE% .. %PS_CMAKE_GENERATOR_ARGS% -DCMAKE_PREFIX_PATH="%PS_DESTDIR%\usr\local" -DCMAKE_CONFIGURATION_TYPES=%PS_CONFIG_LIST%) || GOTO :END
+    (del CMakeCache.txt && %PS_CMAKE_EXE% .. %PS_CMAKE_APP_ARGS% -DCMAKE_CONFIGURATION_TYPES=%PS_CONFIG_LIST%) || GOTO :END
 ) ELSE GOTO :END
 REM Skip the build step if we're using the undocumented app-cmake to regenerate the full config from inside devenv
 IF "%PS_STEPS%" NEQ "app-cmake" msbuild /m ALL_BUILD.vcxproj /p:Configuration=%PS_CONFIG% /v:quiet || GOTO :END
@@ -269,12 +284,12 @@ IF "%PS_RUN%" EQU "console" (
         @ECHO Preparing to run Visual Studio...
         cd ..\.. || GOTO :END
         REM This hack generates a single config for MSVS, guaranteeing it gets set as the active config.
-        %PS_CMAKE_EXE% .. %PS_CMAKE_GENERATOR_ARGS% -DCMAKE_PREFIX_PATH="%PS_DESTDIR%\usr\local" -DCMAKE_CONFIGURATION_TYPES=%PS_CONFIG% > nul 2> nul || GOTO :END
+        %PS_CMAKE_EXE% .. %PS_CMAKE_APP_ARGS% -DCMAKE_CONFIGURATION_TYPES=%PS_CONFIG% > nul 2> nul || GOTO :END
         REM Now launch devenv with the single config (setting it active) and a /command switch to re-run cmake and generate the full config list
         start devenv.exe %PS_SOLUTION_NAME%.sln /command ^"shell /o ^^^"%~f0^^^" -d ^^^"%PS_DESTDIR%^^^" -c %PS_CONFIG% -a %PS_ARCH% -r none -s app-cmake^"
         REM If devenv fails to launch just directly regenerate the full config list.
         IF %ERRORLEVEL% NEQ 0 (
-            %PS_CMAKE_EXE% .. %PS_CMAKE_GENERATOR_ARGS% -DCMAKE_PREFIX_PATH="%PS_DESTDIR%\usr\local" -DCMAKE_CONFIGURATION_TYPES=%PS_CONFIG_LIST% 2> nul 1> nul || GOTO :END
+            %PS_CMAKE_EXE% .. %PS_CMAKE_APP_ARGS% -DCMAKE_CONFIGURATION_TYPES=%PS_CONFIG_LIST% 2> nul 1> nul || GOTO :END
         )
     )
 )
